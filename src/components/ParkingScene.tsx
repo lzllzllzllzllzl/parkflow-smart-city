@@ -22,6 +22,8 @@ interface ParkingSceneProps {
   cameraView: CameraView
   layers: Record<LayerKey, boolean>
   policyApplied: boolean
+  alertActive: boolean
+  watchActive: boolean
   onSelectSpot: (spotId: number | null) => void
 }
 
@@ -1011,7 +1013,16 @@ export default function ParkingScene(props: ParkingSceneProps) {
     })
 
     const recommended = world.spots[props.recommendedSpot]
-    if (recommended) {
+    const routeColor = props.alertActive
+      ? '#dc2626'
+      : props.watchActive
+        ? '#d97706'
+        : '#2f6fed'
+    world.recommendedRing.material.color.set(routeColor)
+
+    if (props.alertActive) {
+      world.recommendedRing.position.set(20.5, 0.12, -9)
+    } else if (recommended) {
       world.recommendedRing.position.set(
         recommended.surface.position.x,
         0.095,
@@ -1041,27 +1052,31 @@ export default function ParkingScene(props: ParkingSceneProps) {
     disposeGroup(world.routeGroup)
     world.routeCurve = null
     world.routeDot = null
-    if (recommended) {
+    if (recommended || props.alertActive) {
       const start = new THREE.Vector3(0, 0.16, 9.2)
-      const end = new THREE.Vector3(
-        recommended.surface.position.x,
-        0.16,
-        recommended.surface.position.z,
-      )
-      const middle = new THREE.Vector3(
-        end.x * 0.35,
-        0.16,
-        Math.max(2.4, end.z + 2.2),
-      )
+      const end = props.alertActive
+        ? new THREE.Vector3(20.5, 0.16, -9)
+        : new THREE.Vector3(
+            recommended!.surface.position.x,
+            0.16,
+            recommended!.surface.position.z,
+          )
+      const middle = props.alertActive
+        ? new THREE.Vector3(14, 0.16, 2.2)
+        : new THREE.Vector3(
+            end.x * 0.35,
+            0.16,
+            Math.max(2.4, end.z + 2.2),
+          )
       world.routeCurve = new THREE.CatmullRomCurve3([start, middle, end])
       const tube = new THREE.Mesh(
         new THREE.TubeGeometry(world.routeCurve, 48, 0.055, 6, false),
         new THREE.MeshStandardMaterial({
-          color: props.policyApplied ? '#2f6fed' : '#79a7ff',
-          emissive: '#2f6fed',
-          emissiveIntensity: props.policyApplied ? 0.8 : 0.25,
+          color: props.policyApplied ? routeColor : '#9bb6df',
+          emissive: routeColor,
+          emissiveIntensity: props.policyApplied ? 0.9 : 0.25,
           transparent: true,
-          opacity: props.policyApplied ? 0.95 : 0.55,
+          opacity: props.policyApplied ? 0.98 : 0.55,
           roughness: 0.3,
         }),
       )
@@ -1070,7 +1085,7 @@ export default function ParkingScene(props: ParkingSceneProps) {
         new THREE.SphereGeometry(0.13, 12, 12),
         new THREE.MeshStandardMaterial({
           color: '#ffffff',
-          emissive: '#2f6fed',
+          emissive: routeColor,
           emissiveIntensity: 1.5,
         }),
       )
@@ -1087,6 +1102,8 @@ export default function ParkingScene(props: ParkingSceneProps) {
     props.layers.sensors,
     props.layers.route,
     props.policyApplied,
+    props.alertActive,
+    props.watchActive,
   ])
 
   useEffect(() => {
@@ -1119,21 +1136,27 @@ export default function ParkingScene(props: ParkingSceneProps) {
       <div className="scene-vignette" />
       <div className="scene-corner-label">
         <span className="scene-corner-dot" />
-        KLCC · BLOCK 07
+        KLCC · HISTORICAL REPLAY
       </div>
-      <div className="scene-scale-label">CITY SCALE · 3 FACILITIES · 15 MIN REFRESH</div>
-      <div className="city-map-label" ref={(element) => { labelRefs.current[0] = element }}>
-        <span>P-01</span>
+      <div className="scene-scale-label">REAL P-01 · SIMULATED P-02/03 · 15 MIN GRID</div>
+      <div
+        className={`city-map-label ${props.alertActive ? 'alert' : props.watchActive ? 'watch' : ''}`}
+        ref={(element) => { labelRefs.current[0] = element }}
+      >
+        <span>P-01 · REAL</span>
         <strong>KLCC MAIN</strong>
         <em>{Math.round((1 - props.available / CAPACITY) * 100)}%</em>
       </div>
-      <div className="city-map-label" ref={(element) => { labelRefs.current[1] = element }}>
-        <span>P-02</span>
+      <div
+        className={`city-map-label ${props.alertActive ? 'recommended' : ''}`}
+        ref={(element) => { labelRefs.current[1] = element }}
+      >
+        <span>P-02 · SIM</span>
         <strong>NORTH DECK</strong>
         <em>{Math.round((1 - props.northAvailable / 4200) * 100)}%</em>
       </div>
       <div className="city-map-label" ref={(element) => { labelRefs.current[2] = element }}>
-        <span>P-03</span>
+        <span>P-03 · SIM</span>
         <strong>SOUTH LOT</strong>
         <em>{Math.round((1 - props.southAvailable / 3600) * 100)}%</em>
       </div>
