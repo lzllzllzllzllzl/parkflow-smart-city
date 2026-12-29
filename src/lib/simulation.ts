@@ -1,10 +1,12 @@
+import type { TwinSpotState, VisualScenario } from '../domain/parkflow'
+
 export const CAPACITY = 5500
 
-export type Scenario = 'clear' | 'rain' | 'event'
-export type CameraView = 'overview' | 'entrance' | 'aisle'
+export type Scenario = VisualScenario
+export type CameraView = 'overview' | 'entrance' | 'aisle' | 'transfer'
 export type LayerKey = 'cars' | 'sensors' | 'route'
 export type SpotKind = 'standard' | 'accessible' | 'ev'
-export type SpotState = 'available' | 'occupied' | 'recommended'
+export type SpotState = TwinSpotState
 
 export interface ScenarioMeta {
   label: string
@@ -81,7 +83,8 @@ export function getSpotStates(
   spots: ParkingSpot[],
   available: number,
   slot: number,
-  recommendedSpotId: number,
+  recommendedSpotId: number | null,
+  reservedSpotIds: number[] = [],
 ): SpotState[] {
   const occupiedRatio = clamp(1 - available / CAPACITY, 0, 1)
   const occupiedCount = Math.round(occupiedRatio * spots.length)
@@ -89,10 +92,13 @@ export function getSpotStates(
     (a, b) => hash(a.id * 31 + slot * 7) - hash(b.id * 31 + slot * 7),
   )
   const occupied = new Set(ordered.slice(0, occupiedCount).map((spot) => spot.id))
+  const reserved = new Set(reservedSpotIds)
 
   return spots.map((spot) => {
+    if (occupied.has(spot.id)) return 'occupied'
+    if (reserved.has(spot.id)) return 'reserved'
     if (spot.id === recommendedSpotId) return 'recommended'
-    return occupied.has(spot.id) ? 'occupied' : 'available'
+    return 'available'
   })
 }
 
@@ -100,7 +106,7 @@ export function chooseRecommendedSpot(
   spots: ParkingSpot[],
   states: SpotState[],
   actionId: number,
-): number {
+): number | null {
   const candidates = spots.filter((spot) => states[spot.id] === 'available')
   const targetRow = actionId === 1 ? 0 : actionId === 2 ? 5 : 3
   candidates.sort((a, b) => {
@@ -108,7 +114,7 @@ export function chooseRecommendedSpot(
     const scoreB = Math.abs(b.row - targetRow) * 2 + Math.abs(b.col - 5.5)
     return scoreA - scoreB
   })
-  return candidates[0]?.id ?? spots[0].id
+  return candidates[0]?.id ?? null
 }
 
 export function slotToTime(slot: number) {

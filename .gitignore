@@ -6,4 +6,12 @@ dist/
 *.xlsx
 *.pptx
 .zcode/
-research/
+research/*
+!research/src/
+research/src/*
+!research/src/*.py
+!research/tests/
+research/tests/*
+!research/tests/*.py
+!research/requirements.txt
+!research/README.md

@@ -96,12 +96,15 @@ export interface SaeModelDocument {
 
 export interface EvaluationDocument {
   schemaVersion: number
+  protocol?: Record<string, unknown>
   dataQuality: Record<string, unknown>
   metrics: Array<Record<string, unknown>>
   intervals: Array<Record<string, unknown>>
   alerts: Array<Record<string, unknown>>
   ablations: Array<Record<string, unknown>>
   bootstrap: Array<Record<string, unknown>>
+  evaluationSlices?: Array<Record<string, unknown>>
+  rollingValidation?: Array<Record<string, unknown>>
   testOrigins: Record<string, string[]>
   testRowsByHorizon: Record<string, number>
   defaultDate: string
@@ -130,6 +133,8 @@ export interface DayPoint {
   slot: number
   originTime: string
   targetTime: string
+  originOccupancy: number
+  nextSlotOccupancy: number | null
   actual: number | null
   prediction: number
   lower90: number
@@ -137,7 +142,7 @@ export interface DayPoint {
   alert: boolean
 }
 
-const SLOT_MS = 15 * 60 * 1000
+export const SLOT_MS = 15 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value))
@@ -422,6 +427,8 @@ export function buildDaySeries(
       slot,
       originTime: result.originTime,
       targetTime: result.targetTime,
+      originOccupancy: result.originOccupancy,
+      nextSlotOccupancy: series.values[result.originIndex + 1] ?? null,
       actual: result.actual,
       prediction: result.prediction,
       lower90: result.lower90,

@@ -7,24 +7,18 @@ import {
   type CameraView,
   type LayerKey,
   type Scenario,
-  type SpotState,
 } from '../lib/simulation'
+import type { ParkingNetworkState, TwinFrame } from '../domain/parkflow'
 
 interface ParkingSceneProps {
   scenario: Scenario
   slot: number
-  available: number
-  northAvailable: number
-  southAvailable: number
-  spotStates: SpotState[]
-  recommendedSpot: number
+  frame: TwinFrame
   selectedSpot: number | null
   cameraView: CameraView
   layers: Record<LayerKey, boolean>
-  policyApplied: boolean
-  alertActive: boolean
-  watchActive: boolean
-  onSelectSpot: (spotId: number | null) => void
+  showRisk: boolean
+  onSelectSpot?: (spotId: number | null) => void
 }
 
 interface SpotVisual {
@@ -35,6 +29,7 @@ interface SpotVisual {
 
 interface TrafficCar {
   mesh: THREE.Group
+  marker: THREE.Mesh
   offset: number
   speed: number
 }
@@ -49,13 +44,19 @@ interface World {
   sensorRings: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>[]
   routeGroup: THREE.Group
   routeCurve: THREE.CatmullRomCurve3 | null
-  routeDot: THREE.Mesh | null
+  routeDots: THREE.Mesh[]
+  routeStart: number
+  mainOutline: THREE.Group
+  northOutline: THREE.Group
+  northLotCars: THREE.Group[]
+  southLotCars: THREE.Group[]
   selectionRing: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>
   recommendedRing: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>
   rain: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>
   rainPositions: Float32Array
   traffic: TrafficCar[]
   trafficCurve: THREE.CatmullRomCurve3
+  overflowTrafficCurve: THREE.CatmullRomCurve3
   dataLinkGroup: THREE.Group
   dataLinks: { curve: THREE.CatmullRomCurve3; dot: THREE.Mesh }[]
   sun: THREE.DirectionalLight
@@ -68,13 +69,30 @@ const CAMERA_VIEWS: Record<
   CameraView,
   { position: [number, number, number]; target: [number, number, number] }
 > = {
-  overview: { position: [36, 30, 40], target: [4, 1.8, -2.5] },
+  overview: { position: [32.4, 30.4, 45.6], target: [4.8, 2.6, -4.1] },
   entrance: { position: [15, 8.5, 22], target: [0, 1.2, 3.5] },
   aisle: { position: [11.5, 6.2, 13], target: [0, 0.6, -0.5] },
+  transfer: { position: [24, 29, 35], target: [8.2, 1.5, -0.8] },
 }
+
+const ROUTE_COLORS = { planned: '#ffb66c', active: '#63efd3' }
+const OVERFLOW_WAYPOINTS = [
+  [0, 0.19, 10.5],
+  [11.6, 0.19, 10.5],
+  [14, 0.19, 8.4],
+  [14, 0.19, -6.7],
+  [16.3, 0.19, -9],
+  [20.5, 0.19, -9],
+] as const
 
 const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value))
+
+const getLotAvailable = (state: ParkingNetworkState, lotId: string) => {
+  const lot = state.lots.find((candidate) => candidate.lotId === lotId)
+  if (!lot) throw new Error(`Parking scene state is missing ${lotId}`)
+  return lot.available
+}
 
 const createCar = (color: string) => {
   const group = new THREE.Group()
@@ -139,38 +157,35 @@ const createCar = (color: string) => {
 const createTower = (x: number, z: number, scale: number) => {
   const group = new THREE.Group()
   const concrete = new THREE.MeshStandardMaterial({
-    color: '#c7d0cb',
-    roughness: 0.62,
-    metalness: 0.16,
+    color: '#8fa8ba',
+    roughness: 0.48,
+    metalness: 0.24,
   })
   const glass = new THREE.MeshStandardMaterial({
-    color: '#7598a8',
-    roughness: 0.24,
-    metalness: 0.55,
+    color: '#5191a8',
+    emissive: '#26485f',
+    emissiveIntensity: 0.45,
+    roughness: 0.31,
   })
 
   for (let level = 0; level < 8; level += 1) {
-    const width = (3.05 - level * 0.17) * scale
+    const radius = (2.05 - level * 0.14) * scale
     const height = 2.15 * scale
     const section = new THREE.Mesh(
-      new THREE.BoxGeometry(width, height, width),
+      new THREE.CylinderGeometry(radius, radius, height, 8),
       concrete,
     )
-    section.position.y = (height / 2 + level * height) * scale
+    section.position.y = height / 2 + level * height
     section.castShadow = true
     section.receiveShadow = true
     group.add(section)
 
-    const windowStrip = new THREE.Mesh(
-      new THREE.BoxGeometry(width * 0.46, height * 0.68, 0.06),
-      glass,
-    )
-    windowStrip.position.set(
-      0,
-      section.position.y,
-      (width / 2 + 0.02) * scale,
-    )
-    group.add(windowStrip)
+    const bandGeometry = new THREE.CylinderGeometry(radius + 0.034, radius + 0.034, height * 0.19, 8)
+    for (const offset of [-0.29, 0, 0.29]) {
+      const band = new THREE.Mesh(bandGeometry, glass)
+      band.position.y = section.position.y + height * offset
+      group.add(band)
+    }
   }
 
   const crown = new THREE.Mesh(
@@ -266,26 +281,33 @@ const createBuilding = (
 
   const roof = new THREE.Mesh(
     new THREE.BoxGeometry(width * 0.72, 0.35, depth * 0.72),
-    new THREE.MeshStandardMaterial({ color: '#aab6ae', roughness: 0.7 }),
+    new THREE.MeshStandardMaterial({ color: '#536a7d', roughness: 0.7 }),
   )
   roof.position.y = height + 0.18
   group.add(roof)
 
   const windowMaterial = new THREE.MeshStandardMaterial({
-    color: '#6f96a6',
-    emissive: '#254657',
-    emissiveIntensity: 0.22,
-    roughness: 0.24,
-    metalness: 0.5,
+    color: '#80a5bd',
+    emissive: '#3a7193',
+    emissiveIntensity: 0.45,
+    roughness: 0.35,
+  })
+  const warmWindow = new THREE.MeshStandardMaterial({
+    color: '#d1b68a',
+    emissive: '#b27b3d',
+    emissiveIntensity: 0.46,
+    roughness: 0.35,
   })
   const rows = Math.max(2, Math.floor(height / 2.2))
+  const frontWindow = new THREE.BoxGeometry(width * 0.75, 0.28, 0.06)
+  const sideWindow = new THREE.BoxGeometry(0.06, 0.28, depth * 0.72)
   for (let row = 0; row < rows; row += 1) {
-    const strip = new THREE.Mesh(
-      new THREE.BoxGeometry(width * 0.76, 0.34, 0.05),
-      windowMaterial,
-    )
-    strip.position.set(0, 1.3 + row * 2.05, depth / 2 + 0.03)
-    group.add(strip)
+    const y = 1.25 + row * 2.05
+    const front = new THREE.Mesh(frontWindow, (row + Math.round(x)) % 4 === 0 ? warmWindow : windowMaterial)
+    front.position.set(0, y, depth / 2 + 0.029)
+    const side = new THREE.Mesh(sideWindow, windowMaterial)
+    side.position.set(width / 2 + 0.029, y, 0)
+    group.add(front, side)
   }
   group.position.set(x, 0, z)
   return group
@@ -299,18 +321,19 @@ const createAncillaryLot = (
   accent: string,
 ) => {
   const group = new THREE.Group()
+  const cars: THREE.Group[] = []
   const width = cols * 1.45 + 1.4
   const depth = rows * 2.25 + 1.4
   const pad = new THREE.Mesh(
     new THREE.BoxGeometry(width, 0.1, depth),
-    new THREE.MeshStandardMaterial({ color: '#97a39a', roughness: 0.92 }),
+    new THREE.MeshStandardMaterial({ color: '#415569', roughness: 0.92 }),
   )
   pad.position.y = 0.01
   pad.receiveShadow = true
   group.add(pad)
 
   const lineMaterial = new THREE.MeshStandardMaterial({
-    color: '#e7ebe2',
+    color: '#9ab3c2',
     roughness: 0.8,
   })
   const carColors = ['#e7ece8', '#34443d', '#7f9aa8', '#c95f4b', '#d6b56d']
@@ -321,7 +344,7 @@ const createAncillaryLot = (
       const bay = new THREE.Mesh(
         new THREE.PlaneGeometry(1.32, 2.08),
         new THREE.MeshStandardMaterial({
-          color: (row + col) % 4 === 0 ? accent : '#c4d7cc',
+          color: (row + col) % 4 === 0 ? accent : '#6d8b98',
           roughness: 0.85,
         }),
       )
@@ -336,15 +359,31 @@ const createAncillaryLot = (
       line.position.set(px - 0.69, 0.09, pz)
       group.add(line)
 
-      if ((row * cols + col) % 3 !== 0) {
-        const car = createCar(carColors[(row * cols + col) % carColors.length])
-        car.scale.setScalar(0.82)
-        car.position.set(px, 0.08, pz)
-        group.add(car)
-      }
+      const car = createCar(carColors[(row * cols + col) % carColors.length])
+      car.scale.setScalar(0.82)
+      car.position.set(px, 0.08, pz)
+      group.add(car)
+      cars.push(car)
     }
   }
   group.position.set(x, 0, z)
+  return { group, cars }
+}
+
+const createLotOutline = (x: number, z: number, width: number, depth: number, color: string) => {
+  const group = new THREE.Group()
+  const material = new THREE.MeshBasicMaterial({ color, toneMapped: false })
+  const horizontal = new THREE.BoxGeometry(width, 0.024, 0.105)
+  const vertical = new THREE.BoxGeometry(0.105, 0.024, depth)
+  for (const direction of [-1, 1]) {
+    const edgeX = new THREE.Mesh(horizontal, material)
+    edgeX.position.z = (depth / 2) * direction
+    const edgeZ = new THREE.Mesh(vertical, material)
+    edgeZ.position.x = (width / 2) * direction
+    group.add(edgeX, edgeZ)
+  }
+  group.position.set(x, 0.17, z)
+  group.visible = false
   return group
 }
 
@@ -428,8 +467,8 @@ const disposeGroup = (group: THREE.Group) => {
 
 const buildWorld = (mount: HTMLDivElement): World => {
   const scene = new THREE.Scene()
-  scene.background = new THREE.Color('#e8eee7')
-  scene.fog = new THREE.Fog('#e8eee7', 48, 92)
+  scene.background = new THREE.Color('#172636')
+  scene.fog = new THREE.Fog('#172636', 58, 115)
 
   const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 160)
   camera.position.set(...CAMERA_VIEWS.overview.position)
@@ -439,7 +478,7 @@ const buildWorld = (mount: HTMLDivElement): World => {
     alpha: false,
     powerPreference: 'high-performance',
   })
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6))
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
   renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -453,14 +492,14 @@ const buildWorld = (mount: HTMLDivElement): World => {
   controls.enableDamping = true
   controls.dampingFactor = 0.07
   controls.minDistance = 10
-  controls.maxDistance = 58
+  controls.maxDistance = 76
   controls.maxPolarAngle = Math.PI / 2.15
   controls.minPolarAngle = Math.PI / 7
   controls.enablePan = true
 
-  const hemi = new THREE.HemisphereLight('#eaf4ff', '#6c776d', 2.1)
+  const hemi = new THREE.HemisphereLight('#b9dcff', '#3b5969', 1.9)
   scene.add(hemi)
-  const sun = new THREE.DirectionalLight('#fff4dc', 2.8)
+  const sun = new THREE.DirectionalLight('#fff1d9', 2.4)
   sun.position.set(-16, 28, 18)
   sun.castShadow = true
   sun.shadow.mapSize.set(2048, 2048)
@@ -472,18 +511,27 @@ const buildWorld = (mount: HTMLDivElement): World => {
   sun.shadow.camera.far = 80
   sun.shadow.bias = -0.0004
   scene.add(sun)
+  const fill = new THREE.DirectionalLight('#73c5f7', 1.2)
+  fill.position.set(24, 15, -18)
+  scene.add(fill)
 
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(90, 70),
-    new THREE.MeshStandardMaterial({ color: '#d7ded5', roughness: 1 }),
+    new THREE.PlaneGeometry(114, 90),
+    new THREE.MeshStandardMaterial({ color: '#32475a', roughness: 1 }),
   )
   ground.rotation.x = -Math.PI / 2
   ground.position.y = -0.12
   ground.receiveShadow = true
   scene.add(ground)
+  const grid = new THREE.GridHelper(110, 55, '#356879', '#356879')
+  grid.position.y = -0.10
+  grid.material.transparent = true
+  grid.material.opacity = 0.28
+  grid.material.depthWrite = false
+  scene.add(grid)
 
   const roadMaterial = new THREE.MeshStandardMaterial({
-    color: '#59645e',
+    color: '#243140',
     roughness: 0.94,
   })
   const mainRoad = new THREE.Mesh(new THREE.BoxGeometry(48, 0.1, 6.4), roadMaterial)
@@ -502,7 +550,7 @@ const buildWorld = (mount: HTMLDivElement): World => {
   scene.add(crossRoad)
 
   const laneMaterial = new THREE.MeshStandardMaterial({
-    color: '#e9e5cf',
+    color: '#a1abb4',
     roughness: 0.8,
   })
 
@@ -518,16 +566,25 @@ const buildWorld = (mount: HTMLDivElement): World => {
     scene.add(dash)
   }
 
+  const stripe = new THREE.BoxGeometry(0.19, 0.012, 1.34)
+  for (const z of [9.95, 14.45]) {
+    for (let x = -1.18; x <= 1.18; x += 0.39) {
+      const crossing = new THREE.Mesh(stripe, laneMaterial)
+      crossing.position.set(x, 0.045, z)
+      scene.add(crossing)
+    }
+  }
+
   const lot = new THREE.Mesh(
     new THREE.BoxGeometry(23.4, 0.12, 17.2),
-    new THREE.MeshStandardMaterial({ color: '#9ba79e', roughness: 0.9 }),
+    new THREE.MeshStandardMaterial({ color: '#41536a', roughness: 0.9 }),
   )
   lot.position.y = -0.01
   lot.receiveShadow = true
   scene.add(lot)
 
   const curbMaterial = new THREE.MeshStandardMaterial({
-    color: '#d8d8cc',
+    color: '#92a6b4',
     roughness: 0.9,
   })
   for (const z of [-8.8, 8.8]) {
@@ -545,7 +602,7 @@ const buildWorld = (mount: HTMLDivElement): World => {
 
   const entryPad = new THREE.Mesh(
     new THREE.BoxGeometry(4.2, 0.1, 3.2),
-    new THREE.MeshStandardMaterial({ color: '#7d8981', roughness: 0.9 }),
+    new THREE.MeshStandardMaterial({ color: '#52677b', roughness: 0.9 }),
   )
   entryPad.position.set(0, 0.01, 9.5)
   entryPad.receiveShadow = true
@@ -575,12 +632,12 @@ const buildWorld = (mount: HTMLDivElement): World => {
 
   const spots = createParkingSpots()
   const spotVisuals: SpotVisual[] = []
-  const carColors = ['#e7ece8', '#34443d', '#7f9aa8', '#c95f4b', '#d6b56d', '#5c6f7d']
+  const carColors = ['#d8e3ee', '#d3dce0', '#6193b4', '#bb695d', '#d3a46c', '#75879a']
 
   spots.forEach((spot) => {
     const base = new THREE.Mesh(
       new THREE.PlaneGeometry(1.5, 2.36),
-      new THREE.MeshStandardMaterial({ color: '#e9ece4', roughness: 0.9 }),
+      new THREE.MeshStandardMaterial({ color: '#95a8b6', roughness: 0.9 }),
     )
     base.rotation.x = -Math.PI / 2
     base.position.set(spot.x, 0.065, spot.z)
@@ -644,7 +701,7 @@ const buildWorld = (mount: HTMLDivElement): World => {
     const line = new THREE.Line(
       geometry,
       new THREE.LineDashedMaterial({
-        color: '#5f95ff',
+          color: '#78c7ea',
         transparent: true,
         opacity: 0.38,
         dashSize: 0.32,
@@ -666,29 +723,32 @@ const buildWorld = (mount: HTMLDivElement): World => {
   })
 
   const towerLeft = createTower(-17.5, -18.5, 1)
-  const towerRight = createTower(-9.8, -19.2, 0.94)
+  const towerRight = createTower(-9.8, -19.2, 1)
   scene.add(towerLeft, towerRight)
   const skyBridge = new THREE.Mesh(
     new THREE.BoxGeometry(7.8, 0.55, 0.7),
     new THREE.MeshStandardMaterial({
-      color: '#9fb4ba',
+      color: '#9cbac9',
       roughness: 0.3,
       metalness: 0.45,
     }),
   )
-  skyBridge.position.set(-13.65, 15.4, -18.8)
+  skyBridge.position.set(-13.65, 10.65, -18.8)
   scene.add(skyBridge)
 
-  scene.add(createAncillaryLot(20.5, -9, 5, 3, '#b8cceb'))
-  scene.add(createAncillaryLot(20.5, 6.5, 5, 3, '#d8c9a8'))
+  const northLot = createAncillaryLot(20.5, -9, 5, 3, '#7595b0')
+  const southLot = createAncillaryLot(20.5, 6.5, 5, 3, '#92929d')
+  const mainOutline = createLotOutline(0, 0, 24.4, 18, ROUTE_COLORS.planned)
+  const northOutline = createLotOutline(20.5, -9, 8.9, 8.4, ROUTE_COLORS.active)
+  scene.add(northLot.group, southLot.group, mainOutline, northOutline)
 
   const cityBuildings = [
-    createBuilding(-6.5, -14.5, 5.4, 4.2, 8.5, '#b9c4bc'),
-    createBuilding(2.5, -15.5, 6.2, 4.6, 11.5, '#aebcb4'),
-    createBuilding(11.5, -17, 5.2, 4.4, 7.2, '#c7cec5'),
-    createBuilding(27.5, -18, 6.4, 5.2, 13.5, '#9faea6'),
-    createBuilding(28.2, -2, 5.6, 6.2, 9.2, '#b4c0b8'),
-    createBuilding(27.8, 10.5, 6.8, 4.8, 6.8, '#c3cbc2'),
+    createBuilding(-5.4, -14.5, 5.4, 4.2, 7.4, '#516479'),
+    createBuilding(2.5, -15.5, 6.2, 4.6, 11.5, '#5f7186'),
+    createBuilding(11.5, -17, 5.2, 4.4, 7.2, '#425b72'),
+    createBuilding(27.5, -18, 6.4, 5.2, 13.5, '#5a6a81'),
+    createBuilding(28.2, -2, 5.6, 6.2, 9.2, '#526e80'),
+    createBuilding(27.8, 10.5, 6.8, 4.8, 6.8, '#445b72'),
   ]
   cityBuildings.forEach((building) => scene.add(building))
 
@@ -728,13 +788,26 @@ const buildWorld = (mount: HTMLDivElement): World => {
     'catmullrom',
     0.08,
   )
+  const overflowTrafficCurve = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(-22, 0.16, 10.5),
+      ...OVERFLOW_WAYPOINTS.map(([x, , z]) => new THREE.Vector3(x, 0.16, z)),
+    ],
+  )
   const traffic: TrafficCar[] = []
+  const markerGeometry = new THREE.SphereGeometry(0.135, 10, 10)
+  const markerMaterial = new THREE.MeshBasicMaterial({ color: ROUTE_COLORS.active, toneMapped: false })
   for (let index = 0; index < 8; index += 1) {
     const mesh = createCar(carColors[(index + 2) % carColors.length])
+    const marker = new THREE.Mesh(markerGeometry, markerMaterial)
+    marker.position.y = 0.98
+    marker.visible = false
+    mesh.add(marker)
     mesh.scale.setScalar(0.9)
     scene.add(mesh)
     traffic.push({
       mesh,
+      marker,
       offset: index / 8,
       speed: 0.75 + (index % 3) * 0.12,
     })
@@ -783,13 +856,19 @@ const buildWorld = (mount: HTMLDivElement): World => {
     sensorRings,
     routeGroup,
     routeCurve: null,
-    routeDot: null,
+    routeDots: [],
+    routeStart: 0,
+    mainOutline,
+    northOutline,
+    northLotCars: northLot.cars,
+    southLotCars: southLot.cars,
     selectionRing,
     recommendedRing,
     rain,
     rainPositions: positions,
     traffic,
     trafficCurve,
+    overflowTrafficCurve,
     dataLinkGroup,
     dataLinks,
     sun,
@@ -806,6 +885,16 @@ export default function ParkingScene(props: ParkingSceneProps) {
   const propsRef = useRef(props)
   propsRef.current = props
 
+  const available = getLotAvailable(props.frame.projected, 'P-01')
+  const northAvailable = getLotAvailable(props.frame.projected, 'P-02')
+  const southAvailable = getLotAvailable(props.frame.projected, 'P-03')
+  const spotStates = props.frame.spotStates
+  const recommendedSpot = props.frame.recommendedSpot
+  const diverted = (props.frame.execution?.metrics.divertedVehicles ?? 0) > 0
+  const alertActive = props.showRisk && props.frame.riskLevel === 'alert'
+  const watchActive = props.showRisk && props.frame.riskLevel === 'watch'
+  const overflowRoute = alertActive && (props.frame.decision?.parameters.divertedVehicles ?? 0) > 0
+
   useEffect(() => {
     const mount = mountRef.current
     if (!mount) return
@@ -814,12 +903,16 @@ export default function ParkingScene(props: ParkingSceneProps) {
     worldRef.current = world
     let frame = 0
     let previousTime = performance.now()
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
     const resize = () => {
       const width = mount.clientWidth
       const height = mount.clientHeight
       if (!width || !height) return
       world.camera.aspect = width / height
+      world.camera.fov = THREE.MathUtils.radToDeg(
+        2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(19)) * Math.max(1, 1.44 / world.camera.aspect)),
+      )
       world.camera.updateProjectionMatrix()
       world.renderer.setSize(width, height, false)
     }
@@ -858,10 +951,12 @@ export default function ParkingScene(props: ParkingSceneProps) {
       )
       if (distance > 6) return
       const spotId = pickSpot(event)
-      propsRef.current.onSelectSpot(spotId ?? null)
+      propsRef.current.onSelectSpot?.(spotId ?? null)
     }
     const onPointerMove = (event: PointerEvent) => {
-      world.renderer.domElement.style.cursor = pickSpot(event) ? 'pointer' : 'grab'
+      world.renderer.domElement.style.cursor = propsRef.current.onSelectSpot && pickSpot(event) !== undefined
+        ? 'pointer'
+        : 'grab'
     }
 
     world.renderer.domElement.addEventListener('pointerdown', onPointerDown)
@@ -879,10 +974,13 @@ export default function ParkingScene(props: ParkingSceneProps) {
       const delta = Math.min(50, time - previousTime)
       previousTime = time
       const current = propsRef.current
+      const motionTime = reducedMotion.matches ? 0 : time
+      const routeTime = reducedMotion.matches ? 0 : Math.max(0, time - world.routeStart)
 
       if (world.cameraGoal && world.targetGoal) {
-        world.camera.position.lerp(world.cameraGoal, 0.065)
-        world.controls.target.lerp(world.targetGoal, 0.065)
+        const ease = reducedMotion.matches ? 1 : 1 - Math.exp(-delta / 205)
+        world.camera.position.lerp(world.cameraGoal, ease)
+        world.controls.target.lerp(world.targetGoal, ease)
         if (
           world.camera.position.distanceTo(world.cameraGoal) < 0.04 &&
           world.controls.target.distanceTo(world.targetGoal) < 0.04
@@ -893,35 +991,46 @@ export default function ParkingScene(props: ParkingSceneProps) {
       }
 
       world.sensorRings.forEach((ring, index) => {
-        const pulse = (time * 0.00055 + index * 0.17) % 1
+        const pulse = (motionTime * 0.00055 + index * 0.17) % 1
         ring.scale.setScalar(0.8 + pulse * 1.9)
         ring.material.opacity = (1 - pulse) * 0.5
       })
 
-      world.recommendedRing.scale.setScalar(1 + Math.sin(time * 0.003) * 0.08)
-      world.recommendedRing.material.opacity = current.policyApplied
+      world.recommendedRing.scale.setScalar(1 + Math.sin(motionTime * 0.003) * 0.08)
+      world.recommendedRing.material.opacity = current.frame.execution?.status === 'executed'
         ? 0.95
-        : 0.55 + Math.sin(time * 0.003) * 0.18
+        : 0.55 + Math.sin(motionTime * 0.003) * 0.18
 
-      if (world.routeCurve && world.routeDot) {
-        const progress = (time * 0.00009) % 1
-        world.routeDot.position.copy(world.routeCurve.getPointAt(progress))
+      const routeCurve = world.routeCurve
+      if (routeCurve) {
+        world.routeDots.forEach((dot, index) => {
+          const progress = (routeTime * 0.00023 + index / world.routeDots.length) % 1
+          routeCurve.getPointAt(progress, dot.position)
+        })
       }
 
-      world.traffic.forEach((car) => {
-        const progress = (time * 0.000018 * car.speed + car.offset) % 1
-        const point = world.trafficCurve.getPointAt(progress)
-        const tangent = world.trafficCurve.getTangentAt(progress)
+      world.traffic.forEach((car, index) => {
+        const vehicle = current.frame.vehicles[index]
+        const diverted = vehicle?.state === 'diverted'
+        const queued = vehicle?.state === 'queued'
+        car.marker.visible = diverted
+        const curve = diverted ? world.overflowTrafficCurve : world.trafficCurve
+        const speedFactor = queued ? 0.35 : 1
+        const progress = diverted
+          ? (0.29 + routeTime * 0.000105 + car.offset * 0.65) % 1
+          : (motionTime * 0.000018 * car.speed * speedFactor + car.offset) % 1
+        const point = curve.getPointAt(progress)
+        const tangent = curve.getTangentAt(progress)
         car.mesh.position.copy(point)
         car.mesh.rotation.y = Math.atan2(tangent.x, tangent.z)
       })
 
       world.dataLinks.forEach((link, index) => {
-        const progress = (time * 0.00012 + index * 0.23) % 1
+        const progress = (motionTime * 0.00012 + index * 0.23) % 1
         link.dot.position.copy(link.curve.getPointAt(progress))
       })
 
-      if (world.rain.visible) {
+      if (world.rain.visible && !reducedMotion.matches) {
         const positions = world.rainPositions
         for (let index = 0; index < positions.length; index += 6) {
           positions[index + 1] -= delta * 0.012
@@ -944,12 +1053,12 @@ export default function ParkingScene(props: ParkingSceneProps) {
         const screenX = (projected.x * 0.5 + 0.5) * width
         const screenY = (-projected.y * 0.5 + 0.5) * height
         const visible =
-          projected.z < 1 &&
-          screenX > 30 &&
-          screenX < width - 30 &&
-          screenY > 30 &&
+          Math.abs(projected.z) < 1 &&
+          screenX > 48 &&
+          screenX < width - 48 &&
+          screenY > 54 &&
           screenY < height - 30
-        label.style.transform = `translate(-50%, -50%) translate(${screenX}px, ${screenY}px)`
+        label.style.transform = `translate(-50%, -100%) translate(${screenX}px, ${screenY}px)`
         label.style.opacity = visible ? '1' : '0'
       })
 
@@ -994,41 +1103,27 @@ export default function ParkingScene(props: ParkingSceneProps) {
     if (!world) return
 
     world.spots.forEach((spot, index) => {
-      const state = props.spotStates[index]
+      const state = spotStates[index]
       const material = spot.surface.material
       if (state === 'recommended') {
-        material.color.set('#2f6fed')
-        material.emissive.set('#123c8a')
+        material.color.set('#50cddd')
+        material.emissive.set('#155468')
         material.emissiveIntensity = 0.45
+      } else if (state === 'reserved') {
+        material.color.set('#f4c76b')
+        material.emissive.set('#7c4a03')
+        material.emissiveIntensity = 0.35
       } else if (state === 'occupied') {
-        material.color.set('#65736b')
+        material.color.set('#45566b')
         material.emissive.set('#000000')
         material.emissiveIntensity = 0
       } else {
-        material.color.set('#cfe7dc')
-        material.emissive.set('#0c3d2e')
-        material.emissiveIntensity = 0.08
+        material.color.set('#609d95')
+        material.emissive.set('#1c6b58')
+        material.emissiveIntensity = 0.15
       }
       spot.car.visible = state === 'occupied' && props.layers.cars
     })
-
-    const recommended = world.spots[props.recommendedSpot]
-    const routeColor = props.alertActive
-      ? '#dc2626'
-      : props.watchActive
-        ? '#d97706'
-        : '#2f6fed'
-    world.recommendedRing.material.color.set(routeColor)
-
-    if (props.alertActive) {
-      world.recommendedRing.position.set(20.5, 0.12, -9)
-    } else if (recommended) {
-      world.recommendedRing.position.set(
-        recommended.surface.position.x,
-        0.095,
-        recommended.surface.position.z,
-      )
-    }
 
     if (props.selectedSpot !== null) {
       const selected = world.spots[props.selectedSpot]
@@ -1048,63 +1143,76 @@ export default function ParkingScene(props: ParkingSceneProps) {
       group.visible = props.layers.sensors
     })
     world.dataLinkGroup.visible = props.layers.sensors
+    world.traffic.forEach(({ mesh }) => { mesh.visible = props.layers.cars })
+
+    for (const [cars, ratio] of [
+      [world.northLotCars, 1 - northAvailable / 4200],
+      [world.southLotCars, 1 - southAvailable / 3600],
+    ] as const) {
+      const occupied = Math.round(ratio * cars.length)
+      cars.forEach((car, index) => { car.visible = props.layers.cars && index < occupied })
+    }
+  }, [spotStates, northAvailable, southAvailable, props.selectedSpot, props.layers.cars, props.layers.sensors])
+
+  useEffect(() => {
+    const world = worldRef.current
+    if (!world) return
+
+    world.mainOutline.visible = alertActive && !diverted
+    world.northOutline.visible = props.layers.route && diverted
+    world.routeGroup.visible = props.layers.route
 
     disposeGroup(world.routeGroup)
     world.routeCurve = null
-    world.routeDot = null
-    if (recommended || props.alertActive) {
-      const start = new THREE.Vector3(0, 0.16, 9.2)
-      const end = props.alertActive
-        ? new THREE.Vector3(20.5, 0.16, -9)
-        : new THREE.Vector3(
-            recommended!.surface.position.x,
-            0.16,
-            recommended!.surface.position.z,
-          )
-      const middle = props.alertActive
-        ? new THREE.Vector3(14, 0.16, 2.2)
-        : new THREE.Vector3(
-            end.x * 0.35,
-            0.16,
-            Math.max(2.4, end.z + 2.2),
-          )
-      world.routeCurve = new THREE.CatmullRomCurve3([start, middle, end])
-      const tube = new THREE.Mesh(
-        new THREE.TubeGeometry(world.routeCurve, 48, 0.055, 6, false),
-        new THREE.MeshStandardMaterial({
-          color: props.policyApplied ? routeColor : '#9bb6df',
-          emissive: routeColor,
-          emissiveIntensity: props.policyApplied ? 0.9 : 0.25,
-          transparent: true,
-          opacity: props.policyApplied ? 0.98 : 0.55,
-          roughness: 0.3,
-        }),
+    world.routeDots = []
+
+    const end = world.spots[recommendedSpot ?? -1]?.surface.position
+    let path: THREE.Vector3[]
+    if (overflowRoute) {
+      path = OVERFLOW_WAYPOINTS.map((point) => new THREE.Vector3(...point))
+    } else if (end) {
+      path = [
+        new THREE.Vector3(0, 0.16, 9.2),
+        new THREE.Vector3(end.x * 0.35, 0.16, Math.max(2.4, end.z + 2.2)),
+        new THREE.Vector3(end.x, 0.16, end.z),
+      ]
+    } else {
+      world.recommendedRing.visible = false
+      return
+    }
+
+    const color = overflowRoute && !diverted ? ROUTE_COLORS.planned : ROUTE_COLORS.active
+    const routeCurve = new THREE.CatmullRomCurve3(path)
+    const routeEnd = path[path.length - 1]
+    world.recommendedRing.material.color.set(color)
+    world.recommendedRing.position.set(routeEnd.x, 0.14, routeEnd.z)
+    world.recommendedRing.visible = props.layers.route
+    world.routeCurve = routeCurve
+    world.routeStart = performance.now()
+
+    const tube = new THREE.Mesh(
+      new THREE.TubeGeometry(routeCurve, 96, overflowRoute ? 0.115 : 0.06, 8, false),
+      new THREE.MeshBasicMaterial({ color, toneMapped: false }),
+    )
+    world.routeGroup.add(tube)
+    if (overflowRoute) {
+      const glow = new THREE.Mesh(
+        new THREE.TubeGeometry(routeCurve, 96, 0.35, 8, false),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.17, depthWrite: false, toneMapped: false }),
       )
-      world.routeGroup.add(tube)
+      world.routeGroup.add(glow)
+    }
+    const dotGeometry = new THREE.SphereGeometry(overflowRoute ? 0.21 : 0.13, 10, 10)
+    const dotMaterial = new THREE.MeshBasicMaterial({ color: '#edfffc', toneMapped: false })
+    for (let index = 0; index < (overflowRoute ? 5 : 1); index += 1) {
       const dot = new THREE.Mesh(
-        new THREE.SphereGeometry(0.13, 12, 12),
-        new THREE.MeshStandardMaterial({
-          color: '#ffffff',
-          emissive: routeColor,
-          emissiveIntensity: 1.5,
-        }),
+        dotGeometry,
+        dotMaterial,
       )
       world.routeGroup.add(dot)
-      world.routeDot = dot
+      world.routeDots.push(dot)
     }
-    world.routeGroup.visible = props.layers.route
-  }, [
-    props.available,
-    props.slot,
-    props.recommendedSpot,
-    props.selectedSpot,
-    props.layers.cars,
-    props.layers.sensors,
-    props.layers.route,
-    props.policyApplied,
-    props.alertActive,
-    props.watchActive,
-  ])
+  }, [recommendedSpot, overflowRoute, diverted, alertActive, props.layers.route])
 
   useEffect(() => {
     const world = worldRef.current
@@ -1114,19 +1222,19 @@ export default function ParkingScene(props: ParkingSceneProps) {
     const daylight = clamp(Math.sin(((hour - 6) / 12) * Math.PI), 0.06, 1)
     const dayColor = new THREE.Color(
       props.scenario === 'rain'
-        ? '#cbd7d2'
+        ? '#24303f'
         : props.scenario === 'event'
-          ? '#eee8dc'
-          : '#e8eee7',
+          ? '#283044'
+          : '#172636',
     )
-    const nightColor = new THREE.Color('#101b24')
+    const nightColor = new THREE.Color('#071119')
     const background = nightColor.clone().lerp(dayColor, daylight)
     world.scene.background = background
     if (world.scene.fog instanceof THREE.Fog) {
       world.scene.fog.color.copy(background)
     }
-    world.hemi.intensity = 0.45 + daylight * (props.scenario === 'rain' ? 1.25 : 1.65)
-    world.sun.intensity = 0.22 + daylight * (props.scenario === 'rain' ? 1.85 : 2.65)
+    world.hemi.intensity = 0.55 + daylight * (props.scenario === 'rain' ? 0.95 : 1.35)
+    world.sun.intensity = 0.22 + daylight * (props.scenario === 'rain' ? 1.45 : 2.2)
     world.sun.color.set(props.scenario === 'event' ? '#ffd9a8' : '#fff4dc')
     world.rain.visible = props.scenario === 'rain'
   }, [props.scenario, props.slot])
@@ -1134,31 +1242,29 @@ export default function ParkingScene(props: ParkingSceneProps) {
   return (
     <div className="parking-scene" ref={mountRef}>
       <div className="scene-vignette" />
-      <div className="scene-corner-label">
-        <span className="scene-corner-dot" />
-        KLCC · HISTORICAL REPLAY
-      </div>
-      <div className="scene-scale-label">REAL P-01 · SIMULATED P-02/03 · 15 MIN GRID</div>
       <div
-        className={`city-map-label ${props.alertActive ? 'alert' : props.watchActive ? 'watch' : ''}`}
+        className={`city-map-label main-lot ${diverted ? 'diverted' : alertActive || watchActive ? 'alert' : ''}`}
         ref={(element) => { labelRefs.current[0] = element }}
       >
-        <span>P-01 · REAL</span>
-        <strong>KLCC MAIN</strong>
-        <em>{Math.round((1 - props.available / CAPACITY) * 100)}%</em>
+        <span>P-01</span>
+        <strong>KLCC 主场</strong>
+        <em>{((1 - available / CAPACITY) * 100).toFixed(1)}%</em>
+        <small>{diverted ? '模拟' : '实测'}</small>
       </div>
       <div
-        className={`city-map-label ${props.alertActive ? 'recommended' : ''}`}
+        className={`city-map-label ${diverted ? 'diverted' : overflowRoute ? 'alert' : ''}`}
         ref={(element) => { labelRefs.current[1] = element }}
       >
-        <span>P-02 · SIM</span>
-        <strong>NORTH DECK</strong>
-        <em>{Math.round((1 - props.northAvailable / 4200) * 100)}%</em>
+        <span>P-02</span>
+        <strong>北场</strong>
+        <em>{((1 - northAvailable / 4200) * 100).toFixed(1)}%</em>
+        <small>模拟</small>
       </div>
       <div className="city-map-label" ref={(element) => { labelRefs.current[2] = element }}>
-        <span>P-03 · SIM</span>
-        <strong>SOUTH LOT</strong>
-        <em>{Math.round((1 - props.southAvailable / 3600) * 100)}%</em>
+        <span>P-03</span>
+        <strong>南场</strong>
+        <em>{((1 - southAvailable / 3600) * 100).toFixed(1)}%</em>
+        <small>模拟</small>
       </div>
     </div>
   )
