@@ -65,11 +65,14 @@ export class GreedyOptimizerPolicy implements ParkingPolicy {
 export interface StrategyMetrics {
   policyId: string
   avgWait: number
+  avgQueue: number
   avgUtilization: number
   totalDistance: number
   totalCost: number
+  divertedVehicles: number
   overflowVehicles: number
   servedVehicles: number
+  actionCounts: Record<DecisionAction, number>
   compositeScore: number
 }
 
@@ -93,17 +96,28 @@ export function evaluateStrategy(
 ): StrategyMetrics {
   if (!demand.length) throw new Error('Strategy evaluation requires demand points')
   let totalWait = 0
+  let totalQueue = 0
   let utilization = 0
   let totalDistance = 0
   let totalCost = 0
+  let divertedVehicles = 0
   let overflowVehicles = 0
   let servedVehicles = 0
+  const actionCounts: Record<DecisionAction, number> = {
+    maintain: 0,
+    divert_north: 0,
+    recommend_overflow: 0,
+    reserve_near_entrance: 0,
+  }
 
   for (const episode of splitDemandEpisodes(demand)) {
     const environment = new ParkingEnvironment(episode)
     for (let step = 0; step < episode.length; step += 1) {
       const action = policy.chooseAction(environment.getPolicyContext())
       const result = environment.step(action)
+      actionCounts[action] += 1
+      totalQueue += result.metrics.queue
+      divertedVehicles += result.metrics.divertedVehicles
       utilization += result.metrics.utilization
     }
     const state = environment.getState()
@@ -126,11 +140,14 @@ export function evaluateStrategy(
   return {
     policyId: policy.id,
     avgWait,
+    avgQueue: totalQueue / demand.length,
     avgUtilization,
     totalDistance,
     totalCost,
+    divertedVehicles,
     overflowVehicles,
     servedVehicles,
+    actionCounts,
     compositeScore,
   }
 }

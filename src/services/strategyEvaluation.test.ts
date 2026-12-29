@@ -103,7 +103,7 @@ describe('Parking environment and restored Q-learning', () => {
       { timestamp: '2017-06-26T13:00:00', originOccupancy: 0.8, actualOccupancy: 0.8, forecastOccupancy: 0.8 },
     ]
     const decisionOccupancies: number[] = []
-    evaluateStrategy({
+    const metrics = evaluateStrategy({
       id: 'observe-replay',
       chooseAction(context) {
         decisionOccupancies.push(context.p01Occupancy)
@@ -112,6 +112,14 @@ describe('Parking environment and restored Q-learning', () => {
     }, demand)
 
     expect(decisionOccupancies).toEqual([0.9, 0.9, 0.8])
+    expect(metrics.actionCounts).toEqual({
+      maintain: 0,
+      divert_north: 0,
+      recommend_overflow: 3,
+      reserve_near_entrance: 0,
+    })
+    expect(metrics.divertedVehicles).toBe(440)
+    expect(metrics.avgQueue).toBe(9)
   })
 
   it('includes forecast pressure in the Q-learning state', () => {

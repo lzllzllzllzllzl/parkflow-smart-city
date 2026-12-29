@@ -36,6 +36,7 @@ interface TrafficCar {
 
 interface World {
   scene: THREE.Scene
+  fog: THREE.Fog
   camera: THREE.PerspectiveCamera
   renderer: THREE.WebGLRenderer
   controls: OrbitControls
@@ -61,6 +62,10 @@ interface World {
   dataLinks: { curve: THREE.CatmullRomCurve3; dot: THREE.Mesh }[]
   sun: THREE.DirectionalLight
   hemi: THREE.HemisphereLight
+  fill: THREE.DirectionalLight
+  groundMaterial: THREE.MeshStandardMaterial
+  roadMaterial: THREE.MeshStandardMaterial
+  grid: THREE.GridHelper
   cameraGoal: THREE.Vector3 | null
   targetGoal: THREE.Vector3 | null
 }
@@ -76,6 +81,11 @@ const CAMERA_VIEWS: Record<
 }
 
 const ROUTE_COLORS = { planned: '#ffb66c', active: '#63efd3' }
+const DAY_PALETTES = {
+  clear: { sky: '#8fbde0', horizon: '#e1eee6', glow: '#fff1c9', ground: '#8ca399', road: '#65727d' },
+  rain: { sky: '#8299af', horizon: '#c4d4de', glow: '#dee5ed', ground: '#8296a0', road: '#53616e' },
+  event: { sky: '#94b9d8', horizon: '#f3e8d7', glow: '#ffe1b3', ground: '#95a49a', road: '#697780' },
+} as const
 const OVERFLOW_WAYPOINTS = [
   [0, 0.19, 10.5],
   [11.6, 0.19, 10.5],
@@ -84,9 +94,6 @@ const OVERFLOW_WAYPOINTS = [
   [16.3, 0.19, -9],
   [20.5, 0.19, -9],
 ] as const
-
-const clamp = (value: number, min: number, max: number) =>
-  Math.min(max, Math.max(min, value))
 
 const getLotAvailable = (state: ParkingNetworkState, lotId: string) => {
   const lot = state.lots.find((candidate) => candidate.lotId === lotId)
@@ -467,15 +474,15 @@ const disposeGroup = (group: THREE.Group) => {
 
 const buildWorld = (mount: HTMLDivElement): World => {
   const scene = new THREE.Scene()
-  scene.background = new THREE.Color('#172636')
-  scene.fog = new THREE.Fog('#172636', 58, 115)
+  const fog = new THREE.Fog('#192e43', 46, 112)
+  scene.fog = fog
 
   const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 160)
   camera.position.set(...CAMERA_VIEWS.overview.position)
 
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
-    alpha: false,
+    alpha: true,
     powerPreference: 'high-performance',
   })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6))
@@ -483,7 +490,6 @@ const buildWorld = (mount: HTMLDivElement): World => {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
   renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.toneMapping = THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure = 1.08
   renderer.domElement.setAttribute('aria-label', '可交互的 KLCC 停车数字孪生 3D 场景')
   mount.appendChild(renderer.domElement)
 
@@ -497,7 +503,7 @@ const buildWorld = (mount: HTMLDivElement): World => {
   controls.minPolarAngle = Math.PI / 7
   controls.enablePan = true
 
-  const hemi = new THREE.HemisphereLight('#b9dcff', '#3b5969', 1.9)
+  const hemi = new THREE.HemisphereLight('#d1eaff', '#607a68', 2.05)
   scene.add(hemi)
   const sun = new THREE.DirectionalLight('#fff1d9', 2.4)
   sun.position.set(-16, 28, 18)
@@ -510,20 +516,28 @@ const buildWorld = (mount: HTMLDivElement): World => {
   sun.shadow.camera.near = 1
   sun.shadow.camera.far = 80
   sun.shadow.bias = -0.0004
+  sun.shadow.normalBias = 0.025
   scene.add(sun)
-  const fill = new THREE.DirectionalLight('#73c5f7', 1.2)
+  const fill = new THREE.DirectionalLight('#b8ddff', 0.95)
   fill.position.set(24, 15, -18)
   scene.add(fill)
 
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(114, 90),
-    new THREE.MeshStandardMaterial({ color: '#32475a', roughness: 1 }),
-  )
+  const groundMaterial = new THREE.MeshStandardMaterial({ color: '#8ca399', roughness: 1, transparent: true })
+  groundMaterial.onBeforeCompile = (shader) => {
+    // Blend the distant ground into the sky behind the canvas.
+    shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', `
+      #include <fog_fragment>
+      #ifdef USE_FOG
+        gl_FragColor.a *= 1.0 - fogFactor;
+      #endif
+    `)
+  }
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(280, 260), groundMaterial)
   ground.rotation.x = -Math.PI / 2
   ground.position.y = -0.12
   ground.receiveShadow = true
   scene.add(ground)
-  const grid = new THREE.GridHelper(110, 55, '#356879', '#356879')
+  const grid = new THREE.GridHelper(110, 55, '#b4d6db', '#b4d6db')
   grid.position.y = -0.10
   grid.material.transparent = true
   grid.material.opacity = 0.28
@@ -582,6 +596,14 @@ const buildWorld = (mount: HTMLDivElement): World => {
   lot.position.y = -0.01
   lot.receiveShadow = true
   scene.add(lot)
+
+  const plantingStrip = new THREE.Mesh(
+    new THREE.BoxGeometry(21.5, 0.1, 1.7),
+    new THREE.MeshStandardMaterial({ color: '#6c8e70', roughness: 1 }),
+  )
+  plantingStrip.position.set(0, -0.04, -10.45)
+  plantingStrip.receiveShadow = true
+  scene.add(plantingStrip)
 
   const curbMaterial = new THREE.MeshStandardMaterial({
     color: '#92a6b4',
@@ -848,6 +870,7 @@ const buildWorld = (mount: HTMLDivElement): World => {
 
   return {
     scene,
+    fog,
     camera,
     renderer,
     controls,
@@ -873,6 +896,10 @@ const buildWorld = (mount: HTMLDivElement): World => {
     dataLinks,
     sun,
     hemi,
+    fill,
+    groundMaterial,
+    roadMaterial,
+    grid,
     cameraGoal: null,
     targetGoal: null,
   }
@@ -1216,27 +1243,41 @@ export default function ParkingScene(props: ParkingSceneProps) {
 
   useEffect(() => {
     const world = worldRef.current
-    if (!world) return
+    const mount = mountRef.current
+    if (!world || !mount) return
 
     const hour = props.slot / 4
-    const daylight = clamp(Math.sin(((hour - 6) / 12) * Math.PI), 0.06, 1)
-    const dayColor = new THREE.Color(
-      props.scenario === 'rain'
-        ? '#24303f'
-        : props.scenario === 'event'
-          ? '#283044'
-          : '#172636',
-    )
-    const nightColor = new THREE.Color('#071119')
-    const background = nightColor.clone().lerp(dayColor, daylight)
-    world.scene.background = background
-    if (world.scene.fog instanceof THREE.Fog) {
-      world.scene.fog.color.copy(background)
-    }
-    world.hemi.intensity = 0.55 + daylight * (props.scenario === 'rain' ? 0.95 : 1.35)
-    world.sun.intensity = 0.22 + daylight * (props.scenario === 'rain' ? 1.45 : 2.2)
-    world.sun.color.set(props.scenario === 'event' ? '#ffd9a8' : '#fff4dc')
-    world.rain.visible = props.scenario === 'rain'
+    const daylight = THREE.MathUtils.smoothstep(hour, 6.2, 8.5) *
+      (1 - THREE.MathUtils.smoothstep(hour, 17.5, 19.8))
+    const twilight = Math.sin(daylight * Math.PI) * 0.62
+    const raining = props.scenario === 'rain'
+    const palette = DAY_PALETTES[props.scenario]
+    const blend = (night: string, day: string) =>
+      new THREE.Color(night).lerp(new THREE.Color(day), daylight)
+
+    const sky = blend('#0c1b32', palette.sky)
+    const horizon = blend('#243b50', palette.horizon)
+      .lerp(new THREE.Color(raining ? '#93a5bc' : '#f2ae87'), twilight)
+    const glow = blend('#263e60', palette.glow)
+    mount.style.setProperty('--sky-top', `#${sky.getHexString()}`)
+    mount.style.setProperty('--sky-horizon', `#${horizon.getHexString()}`)
+    mount.style.setProperty('--sky-glow', `#${glow.getHexString()}`)
+    mount.style.setProperty('--daylight', String(daylight))
+    mount.dataset.light = daylight >= 0.52 ? 'day' : 'night'
+
+    world.fog.color.copy(horizon)
+    world.fog.near = raining ? 43 : 58
+    world.fog.far = raining ? 95 : 123
+    world.groundMaterial.color.copy(blend('#2f4659', palette.ground))
+    world.roadMaterial.color.copy(blend('#293645', palette.road))
+    world.grid.material.opacity = 0.08 + daylight * 0.065
+    world.hemi.intensity = 0.83 + daylight * (raining ? 1.04 : 1.32)
+    world.sun.intensity = 0.28 + daylight * (raining ? 0.9 : 2.18)
+    world.sun.color.copy(blend('#a9c5ff', '#fff4dc')
+      .lerp(new THREE.Color(raining ? '#d5e2ef' : '#ffba81'), twilight))
+    world.sun.position.x = THREE.MathUtils.lerp(-25, 24, THREE.MathUtils.clamp((hour - 7) / 12, 0, 1))
+    world.fill.intensity = 0.56 + daylight * 0.42
+    world.rain.visible = raining
   }, [props.scenario, props.slot])
 
   return (

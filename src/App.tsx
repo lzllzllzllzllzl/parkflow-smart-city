@@ -4,9 +4,9 @@ import {
   ArrowUpRight,
   Car,
   CarFront,
-  Check,
   CloudRain,
   Compass,
+  GitCompareArrows,
   Info,
   Layers3,
   MapPin,
@@ -22,6 +22,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
+import { DecisionPanel, StrategyPanel } from './components/ParkingOperations'
 import ParkingScene from './components/ParkingScene'
 import PeakDemo, { type PeakDemoStep } from './components/PeakDemo'
 import {
@@ -72,12 +73,6 @@ const PEAK_REPLAY = {
   model: 'sae',
 } as const satisfies ParkFlowSelection
 
-const strategyLabels: Record<string, string> = {
-  'threshold-rule-v1': '阈值规则',
-  'q-learning-restored-v1': 'Q-Learning',
-  'one-step-optimizer-v1': '一步优化',
-}
-
 const spotKindLabel: Record<SpotKind, string> = {
   standard: '标准车位',
   accessible: '无障碍车位',
@@ -88,7 +83,7 @@ const spotStateLabel = {
   available: '可用',
   occupied: '已占用',
   recommended: '策略推荐',
-  reserved: '预约保留',
+  reserved: '已预留',
 }
 
 const numberValue = (value: unknown) => Number(value ?? 0)
@@ -96,9 +91,11 @@ const numberValue = (value: unknown) => Number(value ?? 0)
 function MiniForecast({
   points,
   currentSlot,
+  threshold,
 }: {
   points: DayPoint[]
   currentSlot: number
+  threshold: number
 }) {
   const width = 320
   const height = 118
@@ -156,14 +153,14 @@ function MiniForecast({
       <line
         x1={pad}
         x2={width - pad}
-        y1={y(0.9)}
-        y2={y(0.9)}
+        y1={y(threshold)}
+        y2={y(threshold)}
         stroke="var(--warning)"
         strokeWidth="1"
         strokeDasharray="4 4"
       />
-      <text x={width - pad} y={y(0.9) - 4} textAnchor="end" className="risk-threshold-label">
-        90% 风险阈值
+      <text x={width - pad} y={y(threshold) - 4} textAnchor="end" className="risk-threshold-label">
+        {(threshold * 100).toFixed(1)}% 预警线
       </text>
       <path d={band} fill="url(#riskBand)" />
       <path d={line('actual')} fill="none" stroke="var(--ink)" strokeWidth="1.7" />
@@ -324,7 +321,7 @@ export default function App() {
   const [playing, setPlaying] = useState(false)
   const [horizon, setHorizon] = useState<Horizon>(4)
   const [model, setModel] = useState<PaperModel>('sae')
-  const [activeTab, setActiveTab] = useState<'forecast' | 'alert' | 'method' | 'strategy'>('forecast')
+  const [activeTab, setActiveTab] = useState<'decision' | 'forecast' | 'method' | 'strategy'>('decision')
   const [cameraView, setCameraView] = useState<CameraView>('overview')
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>({
     cars: true,
@@ -357,12 +354,9 @@ export default function App() {
     selectionReady,
     baseFrame,
     frame,
-    transition,
-    persistence,
     dayPoints,
     displaySlot,
     getDaySeries,
-    responseApplied,
     applyResponse,
   } = useParkFlowController(demoStep ? PEAK_REPLAY : {
     selectedDate,
@@ -465,14 +459,6 @@ export default function App() {
   const mainState = networkState?.lots.find((lot) => lot.lotId === 'P-01')
   const currentAvailable = mainState?.available ?? 0
   const currentOccupancy = mainState?.occupancyRatio ?? 0
-  const p02ObservedOccupancy =
-    networkState?.lots.find((lot) => lot.lotId === 'P-02')?.occupancyRatio ?? 0
-  const forecastAvailable = forecast?.availableSpaces ?? 0
-  const riskUpperAvailable = forecast
-    ? Math.round((1 - forecast.intervals.level90.upper) * CAPACITY)
-    : 0
-  const alertActive = forecast?.alert ?? false
-  const watchActive = forecast?.riskLevel === 'watch'
   const alertLevel = forecast?.riskLevel ?? 'normal'
   const dataModeLabel =
     dataMode === 'api'
@@ -515,25 +501,9 @@ export default function App() {
     )
   }
 
-  const divertedVehicles = decision.parameters.divertedVehicles ?? 0
-  const reservedSpots = decision.parameters.reservedSpotCount ?? 0
-  const recommendationText = decision.action === 'recommend_overflow'
-    ? divertedVehicles > 0
-      ? `建议将 ${formatNumber(divertedVehicles)} 辆车引导至 P-02 北场。`
-      : '已触发高占用预警，当前可分流车辆为 0 辆。'
-    : decision.action === 'reserve_near_entrance'
-      ? `建议保留 ${reservedSpots} 个近入口车位。`
-      : '当前维持常规引导。'
-  const feedback = transition?.feedback
-  const canApply = selectionReady && !feedback && (divertedVehicles > 0 || reservedSpots > 0)
-  const recommendedStrategy = strategyComparison?.results.find(
-    (result) => result.policyId === strategyComparison.recommendedPolicyId,
-  )
-  const strategyScores = strategyComparison?.results.map((result) => result.compositeScore) ?? []
-  const strategyScoreFloor = Math.min(0, ...strategyScores)
-  const strategyScoreRange = Math.max(0, ...strategyScores) - strategyScoreFloor
   const demoFrame = demoTransition?.frame ?? baseFrame
-  const riskLabel = alertActive ? '高占用预警' : watchActive ? '风险观察' : '常规'
+  const riskLabel = alertLevel === 'alert' ? '预计拥挤' : alertLevel === 'watch' ? '先做准备' : '正常通行'
+  const sceneSlot = demoStep ? PEAK_REPLAY.slot : slot
 
   return (
     <div className={demoStep ? 'city-app is-presenting' : 'city-app'} ref={cityAppRef} id="top">
@@ -598,7 +568,7 @@ export default function App() {
       <main className="city-canvas-layer" aria-label="KLCC 停车数字孪生" aria-busy={!selectionReady}>
         <ParkingScene
           scenario={demoStep ? PEAK_REPLAY.scenario : scenario}
-          slot={displaySlot}
+          slot={sceneSlot}
           frame={demoStep && demoFrame ? demoFrame : frame}
           selectedSpot={demoStep ? null : selectedSpot}
           cameraView={demoStep === 'divert' ? 'transfer' : demoStep ? 'overview' : cameraView}
@@ -608,7 +578,10 @@ export default function App() {
         />
         <div className="scene-heading">
           {demoStep ? <strong>KLCC 停车场网络</strong> : <h1>KLCC 停车场网络</h1>}
-          <span>{currentResult.originTime.slice(0, 10)} · {slotToTime(displaySlot)} 历史回放</span>
+          <span>
+            {currentResult.originTime.slice(0, 10)} · {slotToTime(sceneSlot)} 历史回放
+            {selectionReady && sceneSlot !== displaySlot && ` · 实测取自 ${slotToTime(displaySlot)}`}
+          </span>
         </div>
         {!demoStep && (
           <div className="hud-camera-list" aria-label="镜头视角">
@@ -734,6 +707,7 @@ export default function App() {
             <span><i className="available" />可用</span>
             <span><i className="occupied" />占用</span>
             <span><i className="recommended" />推荐</span>
+            {frame.execution?.metrics.reservedSpotCount ? <span><i className="reserved" />预留</span> : null}
           </div>
         )}
       </main>
@@ -753,66 +727,84 @@ export default function App() {
               <span className="hud-demo-badge">{paperModelLabels[model]}</span>
             </div>
 
-            <section className={`forecast-summary ${alertLevel}`} aria-label="占用预测">
-              <div className="forecast-summary-heading">
-                <span>{forecast.targetTime.slice(11, 16)} 预测占用</span>
-                <button
-                  type="button"
-                  className="forecast-risk"
-                  onClick={() => setActiveTab('alert')}
-                >
-                  {alertLevel === 'normal' ? <Activity size={13} /> : <ShieldAlert size={13} />}
-                  {riskLabel}
-                </button>
-              </div>
-              <div className="forecast-hero">{(forecast.occupancyRatio * 100).toFixed(1)}<span>%</span></div>
-              <div className="forecast-meter" aria-hidden="true">
-                <b style={{ width: `${forecast.occupancyRatio * 100}%` }} />
-                <i style={{ left: `${forecast.threshold * 100}%` }} />
-              </div>
-              <div className="forecast-summary-caption">
-                <span>{currentResult.originTime.slice(11, 16)} 实测 <strong>{(currentOccupancy * 100).toFixed(1)}%</strong></span>
-                <span>预警线 {(forecast.threshold * 100).toFixed(1)}%</span>
-              </div>
-            </section>
-
-            <div className="hud-metric-grid">
-              <div><span>当前空位</span><strong>{formatNumber(currentAvailable)}</strong><small>容量 {formatNumber(CAPACITY)}</small></div>
-              <div><span>预测空位</span><strong>{formatNumber(forecastAvailable)}</strong><small>90% 区间下界 {formatNumber(riskUpperAvailable)}</small></div>
-            </div>
-
-            <div className="hud-tabs" role="tablist" aria-label="数据面板">
+            <nav className="hud-tabs" aria-label="停车场视图">
               {([
-                ['forecast', '预测'],
-                ['alert', '预警'],
-                ['strategy', '策略'],
+                ['decision', '当前建议', Route],
+                ['strategy', '策略对比', GitCompareArrows],
+                ['forecast', '占用预测'],
                 ['method', '方法'],
-              ] as const).map(([key, label]) => (
+              ] as const).map(([key, label, Icon]) => (
                 <button
                   key={key}
                   type="button"
-                  role="tab"
-                  aria-selected={activeTab === key}
-                  className={activeTab === key ? 'active' : ''}
+                  aria-pressed={activeTab === key}
+                  className={key === 'strategy' ? 'strategy-tab' : undefined}
                   onClick={() => setActiveTab(key)}
                 >
+                  {Icon && <Icon size={14} aria-hidden="true" />}
                   {label}
                 </button>
               ))}
-            </div>
+            </nav>
 
             <div className="hud-tab-content">
+              {activeTab === 'decision' && (
+                <DecisionPanel
+                  forecast={forecast}
+                  decision={decision}
+                  frame={frame}
+                  pending={!selectionReady}
+                  onApply={() => {
+                    setPlaying(false)
+                    applyResponse()
+                  }}
+                />
+              )}
+
+              {activeTab === 'strategy' && (
+                <StrategyPanel
+                  date={selectedDate}
+                  comparison={strategyComparison}
+                  loading={strategyLoading}
+                  error={strategyError}
+                  canCompare={selectionReady && dayPoints.length > 0}
+                  onCompare={runStrategyComparison}
+                />
+              )}
+
               {activeTab === 'forecast' && (
                 <>
+                  <section className={`forecast-summary ${alertLevel}`} aria-label="占用预测">
+                    <div className="forecast-summary-heading">
+                      <span>{forecast.targetTime.slice(11, 16)} 预计占用</span>
+                      <button type="button" className="forecast-risk" onClick={() => setActiveTab('decision')}>
+                        {alertLevel === 'normal' ? <Activity size={13} /> : <ShieldAlert size={13} />}
+                        {riskLabel}
+                      </button>
+                    </div>
+                    <div className="forecast-hero">{(forecast.occupancyRatio * 100).toFixed(1)}<span>%</span></div>
+                    <div className="forecast-meter" aria-hidden="true">
+                      <b style={{ width: `${forecast.occupancyRatio * 100}%` }} />
+                      <i style={{ left: `${forecast.threshold * 100}%` }} />
+                    </div>
+                    <div className="forecast-summary-caption">
+                      <span>{currentResult.originTime.slice(11, 16)} 实测 <strong>{(currentOccupancy * 100).toFixed(1)}%</strong></span>
+                      <span>预警线 {(forecast.threshold * 100).toFixed(1)}%</span>
+                    </div>
+                  </section>
+                  <div className="hud-metric-grid">
+                    <div><span>实测空位</span><strong>{formatNumber(currentAvailable)}</strong><small>总车位 {formatNumber(CAPACITY)}</small></div>
+                    <div><span>预计空位</span><strong>{formatNumber(forecast.availableSpaces)}</strong></div>
+                  </div>
                   <div className="hud-chart-heading">
                     <strong>全天占用率</strong>
                     <div className="hud-chart-legend">
                       <span><i />实际</span>
                       <span><b />预测</span>
-                      <span><em />风险带</span>
+                      <span><em />预测范围</span>
                     </div>
                   </div>
-                  <MiniForecast points={dayPoints} currentSlot={displaySlot} />
+                  <MiniForecast points={dayPoints} currentSlot={displaySlot} threshold={forecast.threshold} />
                   <div className="hud-model-pills">
                     {paperModelOrder.map((key) => (
                       <button
@@ -827,8 +819,8 @@ export default function App() {
                     ))}
                   </div>
                   <div className="hud-stat-row">
-                    <div><span>MAE</span><strong>{numberValue(activeMetric?.mae_pp).toFixed(3)}</strong></div>
-                    <div><span>RMSE</span><strong>{numberValue(activeMetric?.rmse_pp).toFixed(3)}</strong></div>
+                    <div><span>平均误差</span><strong>{numberValue(activeMetric?.mae_pp).toFixed(2)}</strong></div>
+                    <div><span>均方根误差</span><strong>{numberValue(activeMetric?.rmse_pp).toFixed(2)}</strong></div>
                     <div><span>R²</span><strong>{numberValue(activeMetric?.r2).toFixed(3)}</strong></div>
                     <div><span>WAPE</span><strong>{numberValue(activeMetric?.wape_percent).toFixed(1)}%</strong></div>
                   </div>
@@ -851,131 +843,33 @@ export default function App() {
                 </>
               )}
 
-              {activeTab === 'alert' && (
-                <>
-                  <div className={`hud-alert-status ${alertLevel}`}>
-                    <div>
-                      <span>运营响应</span>
-                      <strong>{feedback ? '模拟响应' : riskLabel}</strong>
-                    </div>
-                    <ShieldAlert size={26} />
-                  </div>
-                  <div className="hud-alert-compare">
-                    <div><span>点预测</span><strong>{(currentResult.prediction * 100).toFixed(1)}%</strong></div>
-                    <div><span>预警阈值</span><strong>{(currentResult.threshold * 100).toFixed(1)}%</strong></div>
-                    <div><span>90% 上界</span><strong>{(currentResult.upper90 * 100).toFixed(1)}%</strong></div>
-                  </div>
-                  <div className="hud-response-card">
-                    <span>{feedback ? '模拟执行反馈' : '建议动作'}</span>
-                    <p>{feedback?.status === 'executed'
-                      ? feedback.metrics.divertedVehicles > 0
-                        ? `已模拟分流 ${feedback.metrics.divertedVehicles} 辆至 P-02 北场。`
-                        : `已模拟保留 ${feedback.metrics.reservedSpotCount} 个近入口车位。`
-                      : feedback ? '当前场景没有可用于此响应的车位。' : recommendationText}</p>
-                    {feedback && (
-                      <small>
-                        P-01 {(currentOccupancy * 100).toFixed(1)}% → {(feedback.metrics.p01ProjectedOccupancy * 100).toFixed(1)}%
-                        {' · '}P-02 {(p02ObservedOccupancy * 100).toFixed(1)}% → {(feedback.metrics.p02ProjectedOccupancy * 100).toFixed(1)}%
-                        {persistence ? ` · ${persistence.status === 'persisted' ? 'DB 已持久化' : persistence.status === 'failed' ? 'DB 持久化失败' : '演示反馈保留在浏览器'}` : ''}
-                      </small>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className={responseApplied ? 'hud-apply-button applied' : 'hud-apply-button'}
-                    onClick={applyResponse}
-                    disabled={!canApply}
-                  >
-                    {responseApplied ? <Check size={16} /> : <Route size={16} />}
-                    {responseApplied ? '已模拟执行' : feedback ? '模拟结束' : canApply ? '模拟执行建议' : '暂无可执行动作'}
-                  </button>
-                  <div className="hud-alert-metrics">
-                    <div><span>Precision</span><strong>{numberValue(alertMetric?.precision).toFixed(3)}</strong></div>
-                    <div><span>Recall</span><strong>{numberValue(alertMetric?.recall).toFixed(3)}</strong></div>
-                    <div><span>F1</span><strong>{numberValue(alertMetric?.f1).toFixed(3)}</strong></div>
-                    <div><span>误报/天</span><strong>{numberValue(alertMetric?.false_alarms_per_day).toFixed(2)}</strong></div>
-                  </div>
-                  <p className="hud-panel-footnote">
-                    90% 风险带经验覆盖率：
-                    {intervalMetric ? (numberValue(intervalMetric.empirical_coverage) * 100).toFixed(1) : '—'}%。
-                    预警是决策支持，不是已经训练好的干预策略。
-                  </p>
-                </>
-              )}
-
-              {activeTab === 'strategy' && (
-                <>
-                  <div className="hud-chart-heading">
-                    <div><strong>策略对比</strong><span>规则 / Q-Learning / 一步优化</span></div>
-                  </div>
-                  {!strategyComparison && (
-                    <button
-                      type="button"
-                      className="hud-text-button"
-                      onClick={runStrategyComparison}
-                      disabled={strategyLoading || !selectionReady || !dayPoints.length}
-                    >
-                      <Activity size={14} /> {strategyLoading ? '正在训练与评估…' : '运行留出日策略对比'}
-                    </button>
-                  )}
-                  {strategyError && (
-                    <div className="hud-response-card">
-                      <span>策略评估失败</span>
-                      <p>{strategyError}</p>
-                    </div>
-                  )}
-                  {strategyComparison && (
-                    <>
-                      {recommendedStrategy && (
-                        <div className="hud-response-card">
-                          <span>推荐策略 · 综合评分越低越好</span>
-                          <p>
-                            {strategyLabels[strategyComparison.recommendedPolicyId] ?? strategyComparison.recommendedPolicyId}
-                            {' · '}{recommendedStrategy.compositeScore.toFixed(3)}
-                          </p>
-                        </div>
-                      )}
-                      <div className="hud-comparison strategy-scores">
-                        {strategyComparison.results.map((result) => {
-                          const barWidth = (result.compositeScore - strategyScoreFloor) / (strategyScoreRange || 1) * 100
-                          return (
-                            <div key={result.policyId}>
-                              <span>{strategyLabels[result.policyId] ?? result.policyId}</span>
-                              <i><b style={{ width: `${Math.max(8, barWidth)}%` }} /></i>
-                              <strong>{result.compositeScore.toFixed(3)}</strong>
-                            </div>
-                          )
-                        })}
-                      </div>
-                      <p className="hud-panel-footnote">
-                        评估覆盖 {strategyComparison.evaluationSteps} 个 15 分钟时段。三种策略根据当时可得的预测选动作，共用从历史占用变化推算的净车流。
-                      </p>
-                    </>
-                  )}
-                </>
-              )}
-
               {activeTab === 'method' && (
                 <div className="hud-method">
-                  <div className="hud-method-card">
-                    <span>TARGET · 目标</span>
-                    <strong>占用率 y = 1 − 空位 / 5,500</strong>
-                    <p>直接预测未来 15 / 60 / 120 / 180 分钟，而不是递归外推。</p>
-                  </div>
-                  <div className="hud-method-card">
-                    <span>FEATURES · 特征</span>
-                    <strong>局部 + 周季节 + 滚动 + 日历</strong>
-                    <p>33 个特征在预测起点已知，日历特征对应目标时间。</p>
-                  </div>
                   <div className="hud-method-card accent">
-                    <span>SAE-CRB · 主算法</span>
-                    <strong>Ridge + Damped Momentum + Conformal</strong>
-                    <p>验证集选择集成权重和预警阈值，测试集只做最终评估。</p>
+                    <strong>怎样预测接下来的占用</strong>
+                    <p>SAE-CRB 结合最近变化和每周规律，用过去的预测误差估计占用范围。</p>
                   </div>
+                  <div className="hud-method-card">
+                    <strong>什么时候留位或分流</strong>
+                    <p>预计占用达到预警线时，按北场空间安排分流。预计占用低于预警线、占用范围上限达到 90% 时，先留出入口车位。其余时段照常放行。</p>
+                  </div>
+                  {alertMetric && (
+                    <details className="hud-method-card">
+                      <summary>查看历史预警表现</summary>
+                      <div className="hud-alert-metrics">
+                        <div><span>预警命中率</span><strong>{(numberValue(alertMetric.precision) * 100).toFixed(1)}%</strong></div>
+                        <div><span>拥挤检出率</span><strong>{(numberValue(alertMetric.recall) * 100).toFixed(1)}%</strong></div>
+                        <div><span>F1</span><strong>{numberValue(alertMetric.f1).toFixed(3)}</strong></div>
+                        <div><span>日均误报</span><strong>{numberValue(alertMetric.false_alarms_per_day).toFixed(2)}</strong></div>
+                      </div>
+                      {intervalMetric && (
+                        <p>90% 预测范围在测试中覆盖了 {(numberValue(intervalMetric.empirical_coverage) * 100).toFixed(1)}% 的实测值。</p>
+                      )}
+                    </details>
+                  )}
                   <button type="button" className="hud-text-button" onClick={() => setShowMethod(true)}>
                     展开完整预测流程 <ArrowUpRight size={14} />
                   </button>
-                  <div className="hud-method-note"><Info size={14} /><span>策略页可运行规则、Q-Learning 与一步优化的留出日仿真对比。</span></div>
                 </div>
               )}
             </div>
@@ -990,16 +884,16 @@ export default function App() {
             >
               {playing ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
             </button>
-            <div className="city-time-readout"><span>{slotToTime(displaySlot)}</span><small>回放时间</small></div>
+            <div className="city-time-readout"><span>{slotToTime(slot)}</span><small>回放时间</small></div>
             <div className="city-timeline">
               <input
                 type="range"
                 min="0"
                 max="95"
-                value={displaySlot}
+                value={slot}
                 onChange={(event) => setSlot(Number(event.target.value))}
                 aria-label="城市模拟时间"
-                style={{ '--range-progress': `${(displaySlot / 95) * 100}%` } as React.CSSProperties}
+                style={{ '--range-progress': `${(slot / 95) * 100}%` } as React.CSSProperties}
               />
               <div><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:45</span></div>
             </div>

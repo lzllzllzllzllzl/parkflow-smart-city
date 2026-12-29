@@ -461,13 +461,13 @@ export function nearestValidOrigin(
 }
 
 export const paperModelLabels: Record<PaperModel, string> = {
-  persistence: 'Persistence',
+  persistence: '沿用当前占用',
   seasonal_yesterday: '昨日季节',
   seasonal_lastweek: '上周季节',
-  damped_momentum: 'Damped Momentum',
-  ridge: 'Ridge',
-  sae: 'SAE',
-  sae_alert: 'SAE-Alert',
+  damped_momentum: '近期趋势',
+  ridge: '岭回归',
+  sae: 'SAE 组合预测',
+  sae_alert: 'SAE 预警优化',
 }
 
 export const paperModelOrder: PaperModel[] = [
