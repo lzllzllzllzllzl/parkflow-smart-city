@@ -189,7 +189,7 @@ export function useParkFlowController(selection: ParkFlowSelection) {
       decision,
     })
 
-    if (repository.mode === 'api') {
+    if (repository.mode === 'api' && assets?.meta?.executionPersistence !== false) {
       setAppliedResponse({ transition: nextTransition, persistence: null })
       void persistExecution(
         import.meta.env.VITE_API_BASE_URL,
@@ -204,12 +204,12 @@ export function useParkFlowController(selection: ParkFlowSelection) {
     } else {
       setAppliedResponse({
         transition: nextTransition,
-        persistence: { status: 'skipped', error: 'Static data mode does not persist executions' },
+        persistence: { status: 'skipped', error: 'This data source does not persist executions' },
       })
     }
 
     return nextTransition.feedback
-  }, [replay, selectionReady, repository])
+  }, [replay, selectionReady, repository, assets])
 
   const dates = useMemo(() => (assets ? repository.getTestDates() : []), [assets, repository])
   const displaySlot = replay ? slotFromTimestamp(replay.originResult.originTime) : selection.slot

@@ -7,7 +7,7 @@
     "dev": "vite",
     "dev:api": "node --env-file=.env.local server/index.js",
     "db:migrate": "node --env-file=.env.local server/migrate.js",
-    "check:server": "node --check server/index.js && node --check server/repository.js && node --check server/migrate.js && node --check server/db.js",
+    "check:server": "node --check server/index.js && node --check server/repository.js && node --check server/migrate.js && node --check server/db.js && node --check server/neonReadApi.js && node --check api/health.js && node --check api/parkflow/bootstrap.js",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run"

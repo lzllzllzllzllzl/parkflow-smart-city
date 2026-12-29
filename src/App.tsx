@@ -475,7 +475,9 @@ export default function App() {
   const watchActive = forecast?.riskLevel === 'watch'
   const alertLevel = forecast?.riskLevel ?? 'normal'
   const dataModeLabel =
-    dataMode === 'api' ? 'API 数据' : dataMode === 'static_fallback' ? '离线回放' : '本地数据'
+    dataMode === 'api'
+      ? assets?.meta?.source === 'neon' ? 'Neon 数据' : 'API 数据'
+      : dataMode === 'static_fallback' ? '离线回放' : '本地数据'
   const northAvailable = frame?.projected.lots.find((lot) => lot.lotId === 'P-02')?.available ?? 0
   const southAvailable = frame?.projected.lots.find((lot) => lot.lotId === 'P-03')?.available ?? 0
   const spotStates = frame?.spotStates ?? []
@@ -874,7 +876,7 @@ export default function App() {
                       <small>
                         P-01 {(currentOccupancy * 100).toFixed(1)}% → {(feedback.metrics.p01ProjectedOccupancy * 100).toFixed(1)}%
                         {' · '}P-02 {(p02ObservedOccupancy * 100).toFixed(1)}% → {(feedback.metrics.p02ProjectedOccupancy * 100).toFixed(1)}%
-                        {persistence ? ` · ${persistence.status === 'persisted' ? 'DB 已持久化' : persistence.status === 'failed' ? 'DB 持久化失败' : '静态模式未持久化'}` : ''}
+                        {persistence ? ` · ${persistence.status === 'persisted' ? 'DB 已持久化' : persistence.status === 'failed' ? 'DB 持久化失败' : '演示反馈保留在浏览器'}` : ''}
                       </small>
                     )}
                   </div>

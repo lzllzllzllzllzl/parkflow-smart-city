@@ -30,6 +30,7 @@ export async function getBootstrap(pool) {
       ORDER BY created_at DESC LIMIT 1
       `,
     ),
+    getLots(pool),
   ])
 
   if (!observations.rowCount) throw new Error('No P-01 observations found')

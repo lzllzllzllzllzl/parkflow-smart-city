@@ -66,12 +66,12 @@ app.post('/api/parkflow/feedback', async (request, reply) => {
   return { id }
 })
 
-app.setErrorHandler((error, _request, reply) => {
+app.setErrorHandler((error, request, reply) => {
   if (error.statusCode) {
     return reply.code(error.statusCode).send({ error: error.message })
   }
   request.log.error(error)
-  return reply.code(500).send({ error: error.message })
+  return reply.code(500).send({ error: 'ParkFlow data service is unavailable' })
 })
 
 const port = Number(process.env.PORT ?? 8787)
